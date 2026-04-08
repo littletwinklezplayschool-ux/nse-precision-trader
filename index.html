@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"/>
+<title>NSE Precision Trader</title>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=IBM+Plex+Mono:wght@400;600;700&display=swap" rel="stylesheet"/>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  html,body,#root{height:100%;background:#07080f}
+  body{font-family:'Outfit',sans-serif;color:#e8ecf5;overflow-x:hidden;overscroll-behavior:none}
+  ::-webkit-scrollbar{width:2px}::-webkit-scrollbar-thumb{background:#ffffff18;border-radius:2px}
+  input,button{font-family:'Outfit',sans-serif;-webkit-appearance:none}
+  input::placeholder{color:rgba(255,255,255,0.2)}
+  @keyframes fadeUp{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:translateY(0)}}
+  @keyframes blink{0%,80%,100%{transform:scale(0.6);opacity:0.3}40%{transform:scale(1);opacity:1}}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const {useState,useEffect} = React;
+
+const STRATEGIES=[
+  {id:"breakout",label:"Breakout",icon:"🚀",desc:"52W highs, volume surge"},
+  {id:"momentum",label:"Momentum",icon:"⚡",desc:"RSI strength, trend"},
+  {id:"reversal",label:"Reversal",icon:"🔄",desc:"Oversold bounce"},
+  {id:"swing",label:"Swing",icon:"📈",desc:"3-7 day setups"},
+  {id:"delivery",label:"Delivery",icon:"🏦",desc:"High delivery, FII buying"},
+];
+const SECTORS=["Nifty 50","Bank Nifty","IT","Pharma","Auto","FMCG","Metal","Energy","Realty"];
+const SECTOR_STOCKS={
+  "Nifty 50":["RELIANCE","TCS","HDFCBANK","ICICIBANK","INFY","HINDUNILVR","ITC","BHARTIARTL","KOTAKBANK","SBIN","LT","AXISBANK","ASIANPAINT","MARUTI","TITAN","WIPRO","ULTRACEMCO","BAJFINANCE","HCLTECH","TATAMOTORS"],
+  "Bank Nifty":["HDFCBANK","ICICIBANK","KOTAKBANK","SBIN","AXISBANK","INDUSINDBK","BANDHANBNK","FEDERALBNK","IDFCFIRSTB","PNB"],
+  "IT":["TCS","INFY","WIPRO","HCLTECH","TECHM","MPHASIS","LTTS","COFORGE","PERSISTENT","OFSS"],
+  "Pharma":["SUNPHARMA","DRREDDY","CIPLA","DIVISLAB","APOLLOHOSP","AUROPHARMA","TORNTPHARM","ALKEM","BIOCON","GLENMARK"],
+  "Auto":["MARUTI","TATAMOTORS","M&M","EICHERMOT","HEROMOTOCO","BAJAJ-AUTO","TVSMOTOR","ASHOKLEY","MRF","MOTHERSON"],
+  "FMCG":["HINDUNILVR","ITC","NESTLEIND","BRITANNIA","TATACONSUM","DABUR","MARICO","EMAMILTD","COLPAL","GODREJCP"],
+  "Metal":["TATASTEEL","HINDALCO","JSWSTEEL","COALINDIA","VEDL","SAIL","NMDC","NATIONALUM","APLAPOLLO","RATNAMANI"],
+  "Energy":["RELIANCE","ONGC","BPCL","IOC","GAIL","TATAPOWER","ADANIGREEN","TORNTPOWER","POWERGRID","NTPC"],
+  "Realty":["DLF","GODREJPROP","OBEROIRLTY","PRESTIGE","BRIGADE","SOBHA","PHOENIXLTD","MAHLIFE","SUNTECK","KOLTEPATIL"],
+};
+const TIMEFRAMES=["Intraday","Swing (3-7d)","Positional (2-4w)","Investor (3m+)"];
+const POPULAR=["RELIANCE","HDFCBANK","TCS","INFY","ICICIBANK","SBIN","TATAMOTORS","BHARTIARTL","ADANIENT","WIPRO","SUNPHARMA","ITC"];
+
+const callClaude=async(system,user)=>{
+  const res=await fetch("https://api.anthropic.com/v1/messages",{
+    method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({model:"claude-sonnet-4-20250514",max_tokens:1000,tools:[{type:"web_search_20250305",name:"web_search"}],system,messages:[{role:"user",content:user}]}),
+  });
+  const d=await res.json();
+  if(d.error)throw new Error(d.error.message);
+  return d.content?.filter(b=>b.type==="text").map(b=>b.text).join("")||"";
+};
+const parseJSON=t=>{try{const m=t.match(/```json\s*([\s\S]*?)```/)||t.match(/(\{[\s\S]*\})/);return JSON.parse(m?m[1]:t);}catch{return null;}};
+const parseArr=t=>{try{const m=t.match(/```json\s*([\s\S]*?)```/)||t.match(/(\[[\s\S]*\])/);return JSON.parse(m?m[1]:t);}catch{return null;}};
+const fmt=n=>n!=null?`₹${Number(n).toFixed(2)}`:"—";
+const pct=(a,b)=>b?`${(((a-b)/b)*100).toFixed(2)}%`:"—";
+const rrr=(e,t,s)=>(!e||!t||!s)?"—":`${(Math.abs(t-e)/Math.abs(e-s)).toFixed(1)}:1`;
+
+const Dot=({color="#f97316",delay=0})=><span style={{display:"inline-block",width:6,height:6,borderRadius:"50%",background:color,animation:`blink 1.2s ease ${delay}s infinite`,margin:"0 2px"}}/>;
+const Loader=({label})=><div style={{display:"flex",alignItems:"center",gap:8}}><span style={{display:"flex"}}><Dot delay={0}/><Dot delay={0.2}/><Dot delay={0.4}/></span><span style={{fontSize:11,color:"rgba(255,255,255,0.35)"}}>{label}</span></div>;
+const Badge=({text,color})=><span style={{background:`${color}22`,border:`1px solid ${color}55`,color,borderRadius:4,padding:"2px 8px",fontSize:10,fontWeight:800,letterSpacing:"0.08em",whiteSpace:"nowrap"}}>{text}</span>;
+
+const ScoreBar=({score})=>{
+  const c=score>=75?"#4ade80":score>=55?"#f97316":"#f87171";
+  return <div><div style={{display:"flex",justifyContent:"space-between",marginBottom:3}}><span style={{fontSize:9,color:"rgba(255,255,255,0.3)"}}>CONFIDENCE</span><span style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:11,color:c,fontWeight:700}}>{score}%</span></div><div style={{height:3,background:"rgba(255,255,255,0.07)",borderRadius:2,overflow:"hidden"}}><div style={{height:"100%",width:`${score}%`,background:`linear-gradient(90deg,${c}66,${c})`,borderRadius:2}}/></div></div>;
+};
+
+const LevelRow=({icon,label,price,refPrice,color})=>{
+  const diff=refPrice?(price-refPrice)/refPrice*100:null;
+  return <div style={{display:"flex",alignItems:"center",gap:10,background:`${color}0c`,border:`1px solid ${color}28`,borderLeft:`3px solid ${color}`,borderRadius:7,padding:"9px 12px",marginBottom:7}}>
+    <span style={{fontSize:14}}>{icon}</span>
+    <div style={{flex:1}}>
+      <div style={{fontSize:9,color:`${color}aa`,fontWeight:700,letterSpacing:"0.07em",marginBottom:1}}>{label}</div>
+      <div style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:17,fontWeight:700,color}}>{fmt(price)}</div>
+    </div>
+    {diff!=null&&<div style={{textAlign:"right"}}>
+      <div style={{fontSize:9,color:"rgba(255,255,255,0.2)",marginBottom:1}}>from CMP</div>
+      <div style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:11,color:diff>=0?"#4ade80":"#f87171",fontWeight:700}}>{diff>=0?"▲":"▼"} {Math.abs(diff).toFixed(2)}%</div>
+    </div>}
+  </div>;
+};
+
+const ScanCard=({stock,onSelect,selected})=>{
+  const sigColor=stock.signal==="BUY"?"#4ade80":stock.signal==="SELL"?"#f87171":"#f97316";
+  return <div onClick={()=>onSelect(stock)} style={{background:selected?"rgba(249,115,22,0.1)":"rgba(255,255,255,0.03)",border:`1px solid ${selected?"rgba(249,115,22,0.4)":"rgba(255,255,255,0.07)"}`,borderLeft:`3px solid ${sigColor}`,borderRadius:10,padding:"12px 14px",cursor:"pointer",transition:"all 0.2s",marginBottom:10,animation:"fadeUp 0.4s ease both"}}>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:7}}>
+      <div>
+        <div style={{fontFamily:"'IBM Plex Mono',monospace",fontWeight:700,fontSize:15,color:"#fff"}}>{stock.symbol}</div>
+        <div style={{fontSize:10,color:"rgba(255,255,255,0.3)",marginTop:1}}>{stock.sector} · {stock.setupType}</div>
+      </div>
+      <div style={{display:"flex",flexDirection:"column",alignItems:"flex-end",gap:4}}>
+        <Badge text={stock.signal} color={sigColor}/>
+        <span style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:10,color:stock.change>=0?"#4ade80":"#f87171",fontWeight:700}}>{stock.change>=0?"▲":"▼"}{Math.abs(stock.change).toFixed(2)}%</span>
+      </div>
+    </div>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
+      <span style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:20,fontWeight:700,color:"#fff"}}>{fmt(stock.ltp)}</span>
+      <span style={{fontSize:11,color:"rgba(255,255,255,0.35)"}}>Tap to deep analyze →</span>
+    </div>
+    <ScoreBar score={stock.confidence}/>
+    <div style={{marginTop:7,fontSize:11,color:"rgba(255,255,255,0.35)",lineHeight:1.5}}>{stock.reason}</div>
+    {(stock.entry||stock.target||stock.stopLoss)&&<div style={{marginTop:8,display:"flex",gap:10,flexWrap:"wrap"}}>
+      {stock.entry&&<span style={{fontSize:10,color:"#63b3ed"}}>Entry {fmt(stock.entry)}</span>}
+      {stock.target&&<span style={{fontSize:10,color:"#4ade80"}}>T1 {fmt(stock.target)}</span>}
+      {stock.stopLoss&&<span style={{fontSize:10,color:"#f87171"}}>SL {fmt(stock.stopLoss)}</span>}
+    </div>}
+  </div>;
+};
+
+function App(){
+  const [tab,setTab]=useState("scanner");
+  const [strategy,setStrategy]=useState("breakout");
+  const [sector,setSector]=useState("Nifty 50");
+  const [timeframe,setTF]=useState("Swing (3-7d)");
+  const [tradeType,setTT]=useState("LONG");
+  const [scanResults,setSR]=useState([]);
+  const [scanPhase,setSP]=useState("idle");
+  const [scanMsg,setSM]=useState("");
+  const [selStock,setSel]=useState(null);
+  const [analysis,setAna]=useState(null);
+  const [anaPhase,setAP]=useState("idle");
+  const [anaMsg,setAM]=useState("");
+  const [customTk,setCT]=useState("");
+  const [mktStatus,setMkt]=useState("—");
+
+  useEffect(()=>{
+    const now=new Date();
+    const ist=new Date(now.toLocaleString("en-US",{timeZone:"Asia/Kolkata"}));
+    const h=ist.getHours(),m=ist.getMinutes(),d=ist.getDay();
+    const open=(h===9&&m>=15)||(h>9&&h<15)||(h===15&&m<=30);
+    setMkt(d>=1&&d<=5&&open?"OPEN":"CLOSED");
+  },[]);
+
+  const runScan=async()=>{
+    setSP("loading");setSR([]);setSel(null);setAna(null);
+    const pool=(SECTOR_STOCKS[sector]||SECTOR_STOCKS["Nifty 50"]).slice(0,18);
+    const strat=STRATEGIES.find(s=>s.id===strategy);
+    setSM(`Scanning ${pool.length} ${sector} stocks…`);
+    try{
+      const txt=await callClaude(
+        "You are a SEBI technical analyst for NSE/BSE. Return ONLY valid JSON array, no markdown.",
+        `Search NSE live prices for: ${pool.join(",")}. Strategy: ${strat.label}—${strat.desc}. Direction: ${tradeType}. Timeframe: ${timeframe}. Return TOP 8 qualifying setups (confidence≥55). JSON: [{"symbol":"","sector":"","ltp":0,"change":0,"signal":"BUY","confidence":0,"entry":0,"target":0,"stopLoss":0,"reason":"","setupType":""}]`
+      );
+      const res=parseArr(txt);
+      if(!res||!res.length)throw new Error("No qualifying setups found. Try a different strategy or sector.");
+      setSR(res);setSP("done");
+    }catch(e){setSM(e.message||"Scan failed.");setSP("error");}
+  };
+
+  const runAnalysis=async(stock)=>{
+    setSel(stock);setAna(null);setAP("loading");setTab("analyze");
+    try{
+      setAM("Fetching live NSE data…");
+      const techTxt=await callClaude(
+        "NSE technical analyst. Return ONLY valid JSON.",
+        `Search NSE/BSE for ${stock.symbol}: price,RSI,MACD,EMA20/50/200,Bollinger Bands,volume,delivery%,52W high/low,support/resistance,FII/DII. JSON: {"ltp":0,"change1d":0,"high52w":0,"low52w":0,"rsi":0,"macdSignal":"","ema20":0,"ema50":0,"ema200":0,"bollingerUpper":0,"bollingerLower":0,"priceVsEma200":"","recentTrend":"","support1":0,"support2":0,"resistance1":0,"resistance2":0,"deliveryPct":0,"fiiActivity":"","diiActivity":"","volume":""}`
+      );
+      const tech=parseJSON(techTxt);
+      if(!tech?.ltp)throw new Error("Could not fetch live data.");
+
+      setAM("Computing entry, targets & stop-loss…");
+      const lvTxt=await callClaude(
+        "Professional NSE trader. Return ONLY valid JSON.",
+        `${stock.symbol} NSE CMP:₹${tech.ltp} Strategy:${stock.setupType||strategy} ${tradeType} ${timeframe}. RSI:${tech.rsi} MACD:${tech.macdSignal} EMA200:${tech.ema200} Trend:${tech.recentTrend} Support:₹${tech.support1} Resistance:₹${tech.resistance1}. Search recent news for ${stock.symbol}. JSON: {"entryLow":0,"entryHigh":0,"target1":0,"target2":0,"target3":0,"stopLoss":0,"trailingSL":"","confidenceScore":0,"riskLevel":"","setupType":"","holdingDays":"","invalidationLevel":0,"invalidationReason":"","catalysts":[],"keyRisks":[],"positionSizing":""}`
+      );
+      const levels=parseJSON(lvTxt);
+      if(!levels?.entryLow)throw new Error("Could not compute trade levels.");
+
+      setAM("Writing trade thesis…");
+      const narr=await callClaude(
+        "Senior NSE analyst. Max 130 words, 3 paragraphs.",
+        `Trade rationale for ${tradeType} ${stock.symbol} NSE. Entry ₹${levels.entryLow}–₹${levels.entryHigh}, T1 ₹${levels.target1}, T2 ₹${levels.target2}, T3 ₹${levels.target3}, SL ₹${levels.stopLoss}. RSI ${tech.rsi}, Trend ${tech.recentTrend}, MACD ${tech.macdSignal}. FII:${tech.fiiActivity} DII:${tech.diiActivity}. Para1:Why now. Para2:Execution. Para3:Exit beyond SL.`
+      );
+
+      setAna({tech,levels,narrative:narr,stock});
+      setAP("done");
+    }catch(e){setAM(e.message||"Analysis failed.");setAP("error");}
+  };
+
+  const cp=analysis?.tech?.ltp;
+  const lv=analysis?.levels;
+  const mid=lv?(lv.entryLow+lv.entryHigh)/2:null;
+
+  const s={
+    wrap:{minHeight:"100dvh",background:"#07080f",position:"relative"},
+    bg1:{position:"fixed",inset:0,zIndex:0,background:"radial-gradient(ellipse at 80% 5%,rgba(249,115,22,0.07) 0%,transparent 50%)"},
+    grid:{position:"fixed",inset:0,zIndex:0,opacity:0.025,backgroundImage:"linear-gradient(rgba(249,115,22,0.8) 1px,transparent 1px),linear-gradient(90deg,rgba(249,115,22,0.8) 1px,transparent 1px)",backgroundSize:"44px 44px"},
+    hdr:{background:"rgba(7,8,15,0.97)",borderBottom:"1px solid rgba(255,255,255,0.06)",padding:"10px 14px",position:"sticky",top:0,zIndex:100,backdropFilter:"blur(20px)"},
+  };
+
+  return <div style={s.wrap}>
+    <div style={s.bg1}/>
+    <div style={s.grid}/>
+    <div style={{position:"relative",zIndex:1}}>
+
+      {/* Header */}
+      <div style={s.hdr}>
+        <div style={{display:"flex",alignItems:"center",gap:10}}>
+          <div style={{width:34,height:34,borderRadius:9,background:"linear-gradient(135deg,#f97316,#dc2626)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:17,boxShadow:"0 0 16px rgba(249,115,22,0.4)",flexShrink:0}}>🇮🇳</div>
+          <div style={{flex:1}}>
+            <div style={{fontFamily:"'IBM Plex Mono',monospace",fontWeight:700,fontSize:13,color:"#f97316",letterSpacing:"0.03em"}}>NSE PRECISION TRADER</div>
+            <div style={{fontSize:9,color:"rgba(255,255,255,0.22)",letterSpacing:"0.08em"}}>AI · ENTRY · EXIT · STOP LOSS</div>
+          </div>
+          <div style={{display:"flex",alignItems:"center",gap:6}}>
+            <div style={{width:6,height:6,borderRadius:"50%",background:mktStatus==="OPEN"?"#4ade80":"#f87171",boxShadow:`0 0 6px ${mktStatus==="OPEN"?"#4ade80":"#f87171"}`}}/>
+            <span style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:10,color:"rgba(255,255,255,0.3)"}}>NSE {mktStatus}</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Tabs */}
+      <div style={{display:"flex",gap:3,margin:"10px 12px",background:"rgba(255,255,255,0.03)",borderRadius:9,padding:3}}>
+        {[["scanner","🔍 Scanner"],["analyze","📊 Analyze"]].map(([id,label])=>(
+          <button key={id} onClick={()=>setTab(id)} style={{flex:1,background:tab===id?"rgba(249,115,22,0.18)":"transparent",border:tab===id?"1px solid rgba(249,115,22,0.4)":"1px solid transparent",borderRadius:7,padding:"9px 0",color:tab===id?"#f97316":"rgba(255,255,255,0.35)",fontWeight:700,fontSize:13,cursor:"pointer",transition:"all 0.2s"}}>{label}</button>
+        ))}
+      </div>
+
+      <div style={{padding:"0 12px"}}>
+
+      {/* ══ SCANNER ══ */}
+      {tab==="scanner"&&<div>
+        <div style={{marginBottom:12}}>
+          <div style={{fontSize:10,color:"rgba(255,255,255,0.28)",letterSpacing:"0.1em",marginBottom:7}}>STRATEGY</div>
+          <div style={{display:"flex",gap:7,overflowX:"auto",paddingBottom:4}}>
+            {STRATEGIES.map(s=>(
+              <button key={s.id} onClick={()=>setStrategy(s.id)} style={{background:strategy===s.id?"rgba(249,115,22,0.18)":"rgba(255,255,255,0.04)",border:`1px solid ${strategy===s.id?"rgba(249,115,22,0.5)":"rgba(255,255,255,0.08)"}`,borderRadius:8,padding:"8px 13px",cursor:"pointer",flexShrink:0,textAlign:"left"}}>
+                <div style={{fontSize:12,fontWeight:700,color:strategy===s.id?"#f97316":"rgba(255,255,255,0.6)"}}>{s.icon} {s.label}</div>
+                <div style={{fontSize:9,color:"rgba(255,255,255,0.25)",marginTop:2,whiteSpace:"nowrap"}}>{s.desc}</div>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div style={{marginBottom:12}}>
+          <div style={{fontSize:10,color:"rgba(255,255,255,0.28)",letterSpacing:"0.1em",marginBottom:7}}>SECTOR</div>
+          <div style={{display:"flex",gap:6,overflowX:"auto",paddingBottom:4}}>
+            {SECTORS.map(s=>(
+              <button key={s} onClick={()=>setSector(s)} style={{background:sector===s?"rgba(249,115,22,0.15)":"rgba(255,255,255,0.04)",border:`1px solid ${sector===s?"rgba(249,115,22,0.4)":"rgba(255,255,255,0.07)"}`,borderRadius:6,padding:"5px 11px",color:sector===s?"#f97316":"rgba(255,255,255,0.4)",fontSize:11,fontWeight:600,cursor:"pointer",whiteSpace:"nowrap",flexShrink:0}}>{s}</button>
+            ))}
+          </div>
+        </div>
+
+        <div style={{marginBottom:12}}>
+          <div style={{fontSize:10,color:"rgba(255,255,255,0.28)",letterSpacing:"0.1em",marginBottom:7}}>TIMEFRAME</div>
+          <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+            {TIMEFRAMES.map(tf=>(
+              <button key={tf} onClick={()=>setTF(tf)} style={{background:timeframe===tf?"rgba(99,179,237,0.12)":"rgba(255,255,255,0.04)",border:`1px solid ${timeframe===tf?"rgba(99,179,237,0.4)":"rgba(255,255,255,0.07)"}`,borderRadius:6,padding:"5px 10px",color:timeframe===tf?"#63b3ed":"rgba(255,255,255,0.4)",fontSize:11,fontWeight:600,cursor:"pointer"}}>{tf}</button>
+            ))}
+          </div>
+        </div>
+
+        <div style={{display:"flex",gap:8,marginBottom:16}}>
+          <div style={{display:"flex",borderRadius:8,overflow:"hidden",border:"1px solid rgba(255,255,255,0.1)"}}>
+            {["LONG","SHORT"].map(t=>(
+              <button key={t} onClick={()=>setTT(t)} style={{background:tradeType===t?(t==="LONG"?"rgba(74,222,128,0.18)":"rgba(248,113,113,0.18)"):"rgba(255,255,255,0.03)",border:"none",borderRight:t==="LONG"?"1px solid rgba(255,255,255,0.1)":"none",color:tradeType===t?(t==="LONG"?"#4ade80":"#f87171"):"rgba(255,255,255,0.3)",padding:"10px 16px",fontWeight:800,fontSize:12,cursor:"pointer",letterSpacing:"0.1em"}}>{t}</button>
+            ))}
+          </div>
+          <button onClick={runScan} disabled={scanPhase==="loading"} style={{flex:1,background:scanPhase==="loading"?"rgba(249,115,22,0.1)":"linear-gradient(135deg,#f97316,#dc2626)",border:scanPhase==="loading"?"1px solid rgba(249,115,22,0.3)":"none",borderRadius:8,padding:"10px",color:scanPhase==="loading"?"#f97316":"#fff",fontWeight:800,fontSize:13,cursor:scanPhase==="loading"?"not-allowed":"pointer",letterSpacing:"0.06em",boxShadow:scanPhase!=="loading"?"0 4px 16px rgba(249,115,22,0.35)":"none"}}>
+            {scanPhase==="loading"?<Loader label="Scanning…"/>:"🔍 SCAN MARKET"}
+          </button>
+        </div>
+
+        {scanPhase==="loading"&&<div style={{textAlign:"center",padding:"40px 0"}}><div style={{fontSize:10,color:"#f97316",letterSpacing:"0.1em",marginBottom:14}}>{scanMsg}</div><div style={{display:"flex",justifyContent:"center",gap:20}}>{["Fetching","Filtering","Ranking"].map((s,i)=><div key={s} style={{textAlign:"center"}}><Dot color="#f97316" delay={i*0.3}/><div style={{fontSize:9,color:"rgba(255,255,255,0.25)",marginTop:6}}>{s}</div></div>)}</div></div>}
+        {scanPhase==="error"&&<div style={{background:"rgba(248,113,113,0.07)",border:"1px solid rgba(248,113,113,0.25)",borderRadius:10,padding:"14px 16px"}}><div style={{color:"#f87171",fontWeight:700,fontSize:13,marginBottom:3}}>⚠ Failed</div><div style={{color:"rgba(255,255,255,0.4)",fontSize:12}}>{scanMsg}</div></div>}
+        {scanPhase==="done"&&scanResults.length>0&&<div>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
+            <div style={{fontSize:10,color:"rgba(255,255,255,0.28)"}}>{scanResults.length} SETUPS · TAP TO ANALYZE</div>
+            <Badge text={strategy.toUpperCase()} color="#f97316"/>
+          </div>
+          {scanResults.map((s,i)=><ScanCard key={s.symbol+i} stock={s} selected={selStock?.symbol===s.symbol} onSelect={runAnalysis}/>)}
+        </div>}
+        {scanPhase==="idle"&&<div style={{textAlign:"center",padding:"50px 20px"}}><div style={{fontSize:44,marginBottom:14}}>🔍</div><div style={{fontSize:15,fontWeight:700,color:"rgba(255,255,255,0.5)",marginBottom:8}}>AI Market Scanner</div><div style={{fontSize:12,color:"rgba(255,255,255,0.2)",lineHeight:1.8}}>Pick strategy + sector + timeframe then tap Scan. AI screens NSE stocks live and ranks top setups.</div></div>}
+      </div>}
+
+      {/* ══ ANALYZE ══ */}
+      {tab==="analyze"&&<div>
+        <div style={{display:"flex",gap:8,marginBottom:10}}>
+          <input value={customTk} onChange={e=>setCT(e.target.value.toUpperCase())} onKeyDown={e=>e.key==="Enter"&&(()=>{const s=customTk.trim().toUpperCase();if(s){runAnalysis({symbol:s,sector:"NSE",ltp:null,change:0,signal:tradeType==="LONG"?"BUY":"SELL",confidence:0,setupType:strategy});setCT("");}})() } placeholder="NSE symbol (RELIANCE, TCS…)" style={{flex:1,background:"rgba(255,255,255,0.05)",border:"1px solid rgba(255,255,255,0.1)",borderRadius:9,padding:"12px 14px",color:"#fff",fontSize:14,fontFamily:"'IBM Plex Mono',monospace",outline:"none"}}/>
+          <button onClick={()=>{const s=customTk.trim().toUpperCase();if(s){runAnalysis({symbol:s,sector:"NSE",ltp:null,change:0,signal:tradeType==="LONG"?"BUY":"SELL",confidence:0,setupType:strategy});setCT("");}}} disabled={!customTk.trim()||anaPhase==="loading"} style={{background:"linear-gradient(135deg,#f97316,#dc2626)",border:"none",borderRadius:9,padding:"12px 16px",color:"#fff",fontWeight:800,fontSize:13,cursor:"pointer",boxShadow:"0 4px 14px rgba(249,115,22,0.3)"}}>GO</button>
+        </div>
+
+        <div style={{display:"flex",borderRadius:8,overflow:"hidden",border:"1px solid rgba(255,255,255,0.1)",marginBottom:10}}>
+          {["LONG","SHORT"].map(t=>(
+            <button key={t} onClick={()=>setTT(t)} style={{flex:1,background:tradeType===t?(t==="LONG"?"rgba(74,222,128,0.18)":"rgba(248,113,113,0.18)"):"rgba(255,255,255,0.03)",border:"none",borderRight:t==="LONG"?"1px solid rgba(255,255,255,0.1)":"none",color:tradeType===t?(t==="LONG"?"#4ade80":"#f87171"):"rgba(255,255,255,0.3)",padding:"10px",fontWeight:800,fontSize:12,cursor:"pointer"}}>{t}</button>
+          ))}
+        </div>
+
+        <div style={{marginBottom:14}}>
+          <div style={{fontSize:10,color:"rgba(255,255,255,0.22)",letterSpacing:"0.1em",marginBottom:7}}>POPULAR NSE STOCKS</div>
+          <div style={{display:"flex",gap:6,overflowX:"auto",paddingBottom:4}}>
+            {POPULAR.map(sym=>(
+              <button key={sym} onClick={()=>runAnalysis({symbol:sym,sector:"NSE",ltp:null,change:0,signal:tradeType==="LONG"?"BUY":"SELL",confidence:0,setupType:strategy})} style={{background:selStock?.symbol===sym?"rgba(249,115,22,0.12)":"rgba(255,255,255,0.04)",border:`1px solid ${selStock?.symbol===sym?"rgba(249,115,22,0.4)":"rgba(255,255,255,0.08)"}`,borderRadius:6,padding:"5px 10px",color:selStock?.symbol===sym?"#f97316":"rgba(255,255,255,0.4)",fontSize:11,fontFamily:"'IBM Plex Mono',monospace",cursor:"pointer",whiteSpace:"nowrap",flexShrink:0}}>{sym}</button>
+            ))}
+          </div>
+        </div>
+
+        {anaPhase==="loading"&&<div style={{textAlign:"center",padding:"40px 0"}}><div style={{fontSize:10,color:"#f97316",letterSpacing:"0.1em",marginBottom:14}}>{anaMsg}</div><div style={{display:"flex",justifyContent:"center",gap:20}}>{["Live data","Levels","Thesis"].map((s,i)=><div key={s} style={{textAlign:"center"}}><Dot color="#f97316" delay={i*0.3}/><div style={{fontSize:9,color:"rgba(255,255,255,0.25)",marginTop:6}}>{s}</div></div>)}</div></div>}
+        {anaPhase==="error"&&<div style={{background:"rgba(248,113,113,0.07)",border:"1px solid rgba(248,113,113,0.25)",borderRadius:10,padding:"14px 16px"}}><div style={{color:"#f87171",fontWeight:700,fontSize:13,marginBottom:3}}>⚠ Failed</div><div style={{color:"rgba(255,255,255,0.4)",fontSize:12}}>{anaMsg}</div></div>}
+
+        {anaPhase==="done"&&analysis&&lv&&<div style={{animation:"fadeUp 0.4s ease both"}}>
+          {/* Hero */}
+          <div style={{background:"linear-gradient(135deg,rgba(249,115,22,0.08),rgba(255,255,255,0.02))",border:"1px solid rgba(249,115,22,0.2)",borderRadius:13,padding:"14px",marginBottom:14}}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:8}}>
+              <div>
+                <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap",marginBottom:4}}>
+                  <span style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:20,fontWeight:700,color:"#f97316"}}>{analysis.stock.symbol}</span>
+                  <Badge text={tradeType} color={tradeType==="LONG"?"#4ade80":"#f87171"}/>
+                  <Badge text={lv.riskLevel} color={lv.riskLevel==="LOW"?"#4ade80":lv.riskLevel==="HIGH"?"#f87171":"#f97316"}/>
+                </div>
+                <div style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:26,fontWeight:700,color:"#fff"}}>
+                  {fmt(cp)}<span style={{fontSize:12,marginLeft:8,color:analysis.tech.change1d>=0?"#4ade80":"#f87171"}}>{analysis.tech.change1d>=0?"▲":"▼"}{Math.abs(analysis.tech.change1d||0).toFixed(2)}%</span>
+                </div>
+                <div style={{fontSize:10,color:"rgba(255,255,255,0.28)",marginTop:2}}>52W: {fmt(analysis.tech.low52w)} – {fmt(analysis.tech.high52w)}</div>
+              </div>
+              <div style={{textAlign:"right"}}>
+                <div style={{fontSize:9,color:"rgba(255,255,255,0.28)",marginBottom:2}}>R:R T1</div>
+                <div style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:19,fontWeight:700,color:"#f97316"}}>{rrr(mid,lv.target1,lv.stopLoss)}</div>
+                <div style={{fontSize:9,color:"rgba(255,255,255,0.28)",marginTop:4,marginBottom:2}}>R:R T2</div>
+                <div style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:14,fontWeight:700,color:"#63b3ed"}}>{rrr(mid,lv.target2,lv.stopLoss)}</div>
+              </div>
+            </div>
+            <ScoreBar score={lv.confidenceScore}/>
+            <div style={{marginTop:6,fontSize:10,color:"rgba(255,255,255,0.35)"}}>{lv.setupType} · {lv.holdingDays} · {lv.positionSizing}</div>
+          </div>
+
+          {/* Entry Zone */}
+          <div style={{background:"rgba(99,179,237,0.06)",border:"1px solid rgba(99,179,237,0.25)",borderLeft:"3px solid #63b3ed",borderRadius:8,padding:"10px 12px",marginBottom:8}}>
+            <div style={{fontSize:9,color:"#63b3edaa",fontWeight:700,letterSpacing:"0.08em",marginBottom:6}}>🔵 ENTRY ZONE</div>
+            <div style={{display:"flex",gap:10,alignItems:"center"}}>
+              <div><div style={{fontSize:9,color:"rgba(255,255,255,0.28)",marginBottom:2}}>LOW</div><div style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:17,fontWeight:700,color:"#63b3ed"}}>{fmt(lv.entryLow)}</div></div>
+              <div style={{color:"rgba(255,255,255,0.15)"}}>–</div>
+              <div><div style={{fontSize:9,color:"rgba(255,255,255,0.28)",marginBottom:2}}>HIGH</div><div style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:17,fontWeight:700,color:"#63b3ed"}}>{fmt(lv.entryHigh)}</div></div>
+              <div style={{marginLeft:"auto",background:cp>=lv.entryLow&&cp<=lv.entryHigh?"rgba(74,222,128,0.15)":"rgba(249,115,22,0.1)",border:`1px solid ${cp>=lv.entryLow&&cp<=lv.entryHigh?"rgba(74,222,128,0.4)":"rgba(249,115,22,0.3)"}`,borderRadius:6,padding:"4px 10px"}}>
+                <div style={{fontSize:10,fontWeight:700,color:cp>=lv.entryLow&&cp<=lv.entryHigh?"#4ade80":"#f97316"}}>{cp>=lv.entryLow&&cp<=lv.entryHigh?"✓ IN ZONE":"WAIT"}</div>
+              </div>
+            </div>
+          </div>
+
+          <LevelRow icon="🎯" label="TARGET 1 (Conservative)" price={lv.target1} refPrice={cp} color="#4ade80"/>
+          <LevelRow icon="🚀" label="TARGET 2 (Moderate)" price={lv.target2} refPrice={cp} color="#86efac"/>
+          <LevelRow icon="💎" label="TARGET 3 (Aggressive)" price={lv.target3} refPrice={cp} color="#a7f3d0"/>
+          <LevelRow icon="🛑" label="STOP LOSS" price={lv.stopLoss} refPrice={cp} color="#f87171"/>
+
+          <div style={{background:"rgba(248,113,113,0.05)",border:"1px solid rgba(248,113,113,0.18)",borderRadius:8,padding:"10px 12px",marginBottom:12}}>
+            <div style={{fontSize:9,color:"#f87171aa",fontWeight:700,letterSpacing:"0.08em",marginBottom:3}}>TRAILING SL</div>
+            <div style={{fontSize:12,color:"rgba(255,255,255,0.5)",lineHeight:1.6}}>{lv.trailingSL}</div>
+          </div>
+
+          {/* Technicals grid */}
+          <div style={{fontSize:10,color:"rgba(255,255,255,0.28)",letterSpacing:"0.1em",marginBottom:7}}>📊 TECHNICALS</div>
+          <div style={{background:"rgba(255,255,255,0.02)",border:"1px solid rgba(255,255,255,0.06)",borderRadius:10,padding:"10px 12px",marginBottom:12}}>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"4px 10px"}}>
+              {[
+                ["RSI",analysis.tech.rsi?`${analysis.tech.rsi}${analysis.tech.rsi>70?" OB":analysis.tech.rsi<30?" OS":""}`:"-",analysis.tech.rsi>70?"#f87171":analysis.tech.rsi<30?"#4ade80":"#f97316"],
+                ["MACD",analysis.tech.macdSignal,analysis.tech.macdSignal==="Bullish"?"#4ade80":analysis.tech.macdSignal==="Bearish"?"#f87171":"#f97316"],
+                ["Trend",analysis.tech.recentTrend,analysis.tech.recentTrend==="Uptrend"?"#4ade80":analysis.tech.recentTrend==="Downtrend"?"#f87171":"#f97316"],
+                ["vs EMA200",analysis.tech.priceVsEma200,analysis.tech.priceVsEma200==="Above"?"#4ade80":"#f87171"],
+                ["EMA 20",fmt(analysis.tech.ema20),"#63b3ed"],["EMA 50",fmt(analysis.tech.ema50),"#63b3ed"],
+                ["EMA 200",fmt(analysis.tech.ema200),"#63b3ed"],["Delivery",analysis.tech.deliveryPct?`${analysis.tech.deliveryPct}%`:"—","#f97316"],
+                ["FII",analysis.tech.fiiActivity,analysis.tech.fiiActivity==="Buying"?"#4ade80":analysis.tech.fiiActivity==="Selling"?"#f87171":"#f97316"],
+                ["DII",analysis.tech.diiActivity,analysis.tech.diiActivity==="Buying"?"#4ade80":analysis.tech.diiActivity==="Selling"?"#f87171":"#f97316"],
+                ["Support",fmt(analysis.tech.support1),"#4ade80"],["Resistance",fmt(analysis.tech.resistance1),"#f87171"],
+              ].map(([l,v,c])=><div key={l} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"5px 0",borderBottom:"1px solid rgba(255,255,255,0.04)"}}>
+                <span style={{fontSize:11,color:"rgba(255,255,255,0.35)"}}>{l}</span>
+                <span style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:11,color:c,fontWeight:700}}>{v}</span>
+              </div>)}
+            </div>
+          </div>
+
+          {/* Rationale */}
+          <div style={{fontSize:10,color:"rgba(255,255,255,0.28)",letterSpacing:"0.1em",marginBottom:7}}>📋 TRADE RATIONALE</div>
+          <div style={{background:"rgba(255,255,255,0.03)",border:"1px solid rgba(255,255,255,0.07)",borderRadius:10,padding:"12px",marginBottom:12}}>
+            <p style={{fontSize:12,lineHeight:1.8,color:"#c8d0e0",margin:0,whiteSpace:"pre-wrap"}}>{analysis.narrative}</p>
+          </div>
+
+          {/* Catalysts + Risks */}
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:12}}>
+            <div>
+              <div style={{fontSize:10,color:"rgba(255,255,255,0.28)",marginBottom:6}}>⚡ CATALYSTS</div>
+              <div style={{background:"rgba(74,222,128,0.04)",border:"1px solid rgba(74,222,128,0.15)",borderRadius:9,padding:"10px"}}>
+                {(lv.catalysts||[]).map((c,i)=><div key={i} style={{display:"flex",gap:6,marginBottom:i<lv.catalysts.length-1?7:0}}><span style={{color:"#4ade80",fontSize:10,marginTop:2}}>▸</span><span style={{fontSize:11,color:"#c8d0e0",lineHeight:1.5}}>{c}</span></div>)}
+              </div>
+            </div>
+            <div>
+              <div style={{fontSize:10,color:"rgba(255,255,255,0.28)",marginBottom:6}}>⚠️ RISKS</div>
+              <div style={{background:"rgba(248,113,113,0.04)",border:"1px solid rgba(248,113,113,0.15)",borderRadius:9,padding:"10px"}}>
+                {(lv.keyRisks||[]).map((r,i)=><div key={i} style={{display:"flex",gap:6,marginBottom:i<lv.keyRisks.length-1?7:0}}><span style={{color:"#f87171",fontSize:10,marginTop:2}}>▸</span><span style={{fontSize:11,color:"#c8d0e0",lineHeight:1.5}}>{r}</span></div>)}
+              </div>
+            </div>
+          </div>
+
+          {/* Invalidation */}
+          <div style={{background:"rgba(248,113,113,0.06)",border:"1px solid rgba(248,113,113,0.2)",borderRadius:10,padding:"11px 13px",marginBottom:12,display:"flex",gap:10}}>
+            <span style={{fontSize:16,flexShrink:0}}>🚨</span>
+            <div>
+              <div style={{fontSize:9,color:"#f87171",fontWeight:800,letterSpacing:"0.1em",marginBottom:3}}>INVALIDATION · {fmt(lv.invalidationLevel)}</div>
+              <div style={{fontSize:12,color:"#e8d0d0",lineHeight:1.6}}>{lv.invalidationReason}</div>
+            </div>
+          </div>
+
+          {/* Summary */}
+          <div style={{background:"rgba(249,115,22,0.04)",border:"1px solid rgba(249,115,22,0.15)",borderRadius:11,padding:"12px",marginBottom:16}}>
+            <div style={{fontSize:10,color:"rgba(255,255,255,0.28)",letterSpacing:"0.08em",marginBottom:10}}>TRADE SUMMARY</div>
+            <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:8}}>
+              {[["CMP",fmt(cp),"#fff"],["SL",fmt(lv.stopLoss),"#f87171"],["T1",fmt(lv.target1),"#4ade80"],["T2",fmt(lv.target2),"#86efac"],["T3",fmt(lv.target3),"#a7f3d0"],["Risk",pct(lv.stopLoss,mid),"#f87171"],["T1 Up",pct(lv.target1,mid),"#4ade80"],["T2 Up",pct(lv.target2,mid),"#86efac"],["R:R",rrr(mid,lv.target1,lv.stopLoss),"#f97316"]].map(([l,v,c])=>(
+                <div key={l} style={{textAlign:"center",background:"rgba(255,255,255,0.03)",borderRadius:7,padding:"7px 4px"}}>
+                  <div style={{fontSize:9,color:"rgba(255,255,255,0.28)",marginBottom:3}}>{l}</div>
+                  <div style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:11,fontWeight:700,color:c}}>{v}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+          <p style={{fontSize:10,color:"rgba(255,255,255,0.16)",textAlign:"center",lineHeight:1.7,marginBottom:20}}>⚠ Educational only. Not SEBI-registered advice. Use proper position sizing.</p>
+        </div>}
+
+        {anaPhase==="idle"&&!selStock&&<div style={{textAlign:"center",padding:"50px 20px"}}><div style={{fontSize:44,marginBottom:14}}>📊</div><div style={{fontSize:15,fontWeight:700,color:"rgba(255,255,255,0.5)",marginBottom:8}}>Deep NSE Analysis</div><div style={{fontSize:12,color:"rgba(255,255,255,0.2)",lineHeight:1.8}}>Type any NSE symbol, tap a popular stock, or scan from Scanner tab.</div></div>}
+      </div>}
+
+      </div>
+    </div>
+  </div>;
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(React.createElement(App));
+</script>
+</body>
+</html>
